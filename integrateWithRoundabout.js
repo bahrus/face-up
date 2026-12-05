@@ -64,8 +64,11 @@ export async function integrateWithRoundabout(FaceUpClass, key, ctr) {
         },
         withAttrs: {
             [props.value]: props.value,
+            // Not a source of truth: as on native inputs, the value attribute
+            // is the default value. It sets the initial value, and typing
+            // doesn't change it. FaceUp watches it for later changes and reads
+            // it on form reset.
             [`_${props.value}`]: {
-                sourceOfTruth: true,
                 valIfNull: null,
             },
             [props.disabled]: props.disabled,

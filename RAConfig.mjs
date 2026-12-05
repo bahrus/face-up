@@ -83,8 +83,9 @@ export const faceUpMerges = getFaceUpMerges();
 
 /**
  * Attribute patterns for parsing form-associated attributes into initVals.
- * All are marked `sourceOfTruth: true` so truth-sourcer can sync them back
- * to attributes, and each specifies `valIfNull` for proper defaults.
+ * All but `value` are marked `sourceOfTruth: true` so truth-sourcer can sync
+ * them back to attributes, and each specifies `valIfNull` for proper defaults.
+ * The `value` attribute is the default value, as on native inputs.
  *
  * @type {AttrPatterns<FaceUpProps>}
  *
@@ -106,8 +107,9 @@ export const faceUpMerges = getFaceUpMerges();
  */
 export const faceUpWithAttrs = {
     [props.value]: props.value,
+    // Not a source of truth: the value attribute is the default value, as on
+    // native inputs (see FaceUp's defaultValue).
     [`_${props.value}`]: {
-        sourceOfTruth: true,
         valIfNull: null,
     },
     [props.disabled]: props.disabled,

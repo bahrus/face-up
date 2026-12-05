@@ -29,10 +29,12 @@ class FaceUp {
 
     /**
      * Called once by assignFeatures after registration.
-     * Sets `static formAssociated = true` on the host constructor so the
-     * consumer doesn't need to declare it manually.
+     * - Sets `static formAssociated = true` on the host constructor so the
+     *   consumer doesn't need to declare it manually.
+     * - Gives the host a `defaultValue` property (unless it has one), which
+     *   reads and writes the `value` attribute, as on a native `<input>`.
      * @param {typeof HTMLElement} ctr - The custom element constructor
-     * @param {FeatureConfig} _featureConfig - The feature config (unused)
+     * @param {FeatureConfig} _featureConfig - The feature config
      * @param {string} key
      */
     static async onAssigned(ctr, _featureConfig, key) {
@@ -40,6 +42,33 @@ class FaceUp {
         if (!ctr.formAssociated) {
             // @ts-ignore
             ctr.formAssociated = true;
+        }
+        if (!('defaultValue' in ctr.prototype)) {
+            Object.defineProperty(ctr.prototype, 'defaultValue', {
+                /** @this {HTMLElement} */
+                get() {
+                    return this.getAttribute('value');
+                },
+                /**
+                 * @this {HTMLElement}
+                 * @param {string | null | undefined} nv
+                 */
+                set(nv) {
+                    const oldDefault = this.getAttribute('value');
+                    if (nv == null) {
+                        this.removeAttribute('value');
+                    } else {
+                        this.setAttribute('value', String(nv));
+                    }
+                    // Apply now, rather than when the attribute observer runs
+                    const feature = /** @type {any} */ (this)[key];
+                    if (feature && #onDefaultValueChanged in feature) {
+                        feature.#onDefaultValueChanged(oldDefault);
+                    }
+                },
+                enumerable: true,
+                configurable: true,
+            });
         }
         if(_featureConfig.customData?.integrateWithRoundabout){
             const { integrateWithRoundabout } = await import('./integrateWithRoundabout.js');
@@ -69,6 +98,19 @@ class FaceUp {
     #validationMessage = '';
 
     /**
+     * customData.control: a selector for the native control in the host's
+     * shadow root that the value comes from.
+     * @type {string | undefined}
+     */
+    #control;
+
+    /**
+     * The shadow root the control's `input` and `change` listeners are on.
+     * @type {ShadowRoot | undefined}
+     */
+    #listenedRoot;
+
+    /**
      * @param {HTMLElement} hostElement
      * @param {FeatureSpawnContext} ctx
      * @param {Partial<FaceUpProps>} [initVals]
@@ -78,6 +120,8 @@ class FaceUp {
         if (ctx.shared) {
             this.#internals = ctx.shared.internals;
         }
+        const control = ctx?.injection?.customData?.control;
+        if (typeof control === 'string' && control) this.#control = control;
         if (initVals) {
             const { value, state, disabled, required, validationMessage } = initVals;
             if (value !== undefined) this.#value = value;
@@ -89,6 +133,25 @@ class FaceUp {
         // Sync initial state to internals
         this.#syncFormValue();
         this.#validateInternal();
+
+        this.#observeDefaultValue(hostElement);
+        if (this.#control) {
+            this.#listenToControl(hostElement);
+        }
+    }
+
+    /**
+     * Forwarded by callbackForwarding. Only needed with `control`: the shadow
+     * root may not exist yet when the feature is created.
+     */
+    connectedCallback() {
+        if (!this.#control) return;
+        const host = this.#hostRef?.deref();
+        if (!host) return;
+        this.#listenToControl(host);
+        // The shadow root may be attached later in this same connect
+        // (by templateMaker, for example).
+        queueMicrotask(() => this.#listenToControl(host));
     }
 
     // ─── Public Properties ───────────────────────────────────────────
@@ -170,20 +233,23 @@ class FaceUp {
      */
     formDisabledCallback(isDisabled) {
         this.#disabled = isDisabled;
+        // The only way the element can tell that an ancestor <fieldset>
+        // disabled it, for its merges (e.g. to disable an inner control).
+        const host = /** @type {any} */ (this.#hostRef?.deref());
+        if (host) host.formDisabled = isDisabled;
     }
 
     /**
      * Called when the form is reset.
-     * Resets value and state to null and clears validation.
+     * The value goes back to the default: the host's `value` attribute, read
+     * now (null, so left out of the form data, if there is none). State and
+     * the validation message are cleared.
      */
     formResetCallback() {
-        this.#value = null;
+        const host = this.#hostRef?.deref();
         this.#state = null;
         this.#validationMessage = '';
-        this.#syncFormValue();
-        if (this.#internals) {
-            this.#internals.setValidity({});
-        }
+        this.#applyValue(host, host ? host.getAttribute('value') : null);
     }
 
     /**
@@ -193,14 +259,131 @@ class FaceUp {
      * @param {'restore' | 'autocomplete'} mode
      */
     formStateRestoreCallback(state, mode) {
-        if (mode === 'restore') {
-            this.#state = state;
-            this.#value = state;
-            this.#syncFormValue();
-        }
+        if (mode === 'restore') this.#state = state;
+        this.#applyValue(this.#hostRef?.deref(), state);
     }
 
     // ─── Private Methods ─────────────────────────────────────────────
+
+    /**
+     * Sets the value on the host, if it has a `value` property (its merges
+     * then carry it back here), and on face-up's own copy, so an element
+     * that doesn't forward `value` to face-up still works.
+     * A non-string (File, FormData) is only kept in face-up's copy.
+     * @param {HTMLElement | undefined} host
+     * @param {string | File | FormData | null | undefined} value
+     */
+    #applyValue(host, value) {
+        const v = value ?? null;
+        if (host && 'value' in host && (v === null || typeof v === 'string')) {
+            /** @type {any} */ (host).value = v;
+        }
+        this.value = v;
+    }
+
+    /**
+     * The value the user sees: the host's, or face-up's own copy if the host
+     * has no `value` property.
+     * @param {HTMLElement} host
+     */
+    #currentValue(host) {
+        return 'value' in host ? /** @type {any} */ (host).value : this.#value;
+    }
+
+    /**
+     * The `value` attribute (the default) changed from oldDefault.
+     * As on native inputs, the current value follows it only while the user
+     * hasn't edited the value, which here means: while the current value
+     * still equals the old default.
+     * @param {string | null} oldDefault
+     */
+    #onDefaultValueChanged(oldDefault) {
+        const host = this.#hostRef?.deref();
+        if (!host) return;
+        const newDefault = host.getAttribute('value');
+        if (newDefault === oldDefault) return;
+        const current = this.#currentValue(host);
+        const unedited = current == null
+            ? oldDefault === null
+            : oldDefault !== null && String(current) === oldDefault;
+        if (unedited) this.#applyValue(host, newDefault);
+    }
+
+    /**
+     * Watches the `value` attribute without adding it to observedAttributes,
+     * so truth-sourcer, which reflects every observed attribute, leaves it alone.
+     * @param {HTMLElement} host
+     */
+    #observeDefaultValue(host) {
+        const observer = new MutationObserver(records => {
+            for (const record of records) {
+                this.#onDefaultValueChanged(record.oldValue);
+            }
+        });
+        observer.observe(host, {
+            attributes: true,
+            attributeFilter: ['value'],
+            attributeOldValue: true,
+        });
+    }
+
+    /**
+     * The host's shadow root, open or closed.
+     * @param {HTMLElement} host
+     */
+    #shadowRoot(host) {
+        return this.#internals?.shadowRoot ?? host.shadowRoot;
+    }
+
+    /**
+     * The native control named by customData.control, if any.
+     * @param {HTMLElement} host
+     * @returns {Element | null}
+     */
+    #findControl(host) {
+        if (!this.#control) return null;
+        return this.#shadowRoot(host)?.querySelector(this.#control) ?? null;
+    }
+
+    /**
+     * @param {HTMLElement} host
+     * @param {EventTarget | undefined} source
+     * @returns {source is HTMLInputElement}
+     */
+    #isControl(host, source) {
+        return source instanceof Element
+            && source !== host
+            && source.getRootNode() === this.#shadowRoot(host)
+            && source.matches(/** @type {string} */ (this.#control))
+            && 'value' in source;
+    }
+
+    /**
+     * Listens on the shadow root (open or closed), once per root:
+     * - `input` from the control updates the value synchronously. The shadow
+     *   root is on the event's path before the host, so the host's own
+     *   `input` listeners already see the new value. (A listener on the host
+     *   couldn't tell where the event came from in a closed shadow root.)
+     * - A native `change` isn't composed, so it stops at the shadow root.
+     *   It's re-dispatched from the host.
+     * @param {HTMLElement} host
+     */
+    #listenToControl(host) {
+        const root = this.#shadowRoot(host);
+        if (!root || root === this.#listenedRoot) return;
+        this.#listenedRoot = root;
+        root.addEventListener('input', e => {
+            const source = e.target ?? undefined;
+            if (this.#isControl(host, source)) {
+                this.#applyValue(host, source.value);
+            }
+        });
+        root.addEventListener('change', e => {
+            if (e.composed) return;
+            if (!this.#isControl(host, e.target ?? undefined)) return;
+            host.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    }
 
     /**
      * Syncs the current value (and optional state) to ElementInternals.
@@ -223,18 +406,20 @@ class FaceUp {
         if (!this.#internals) return;
         const host = this.#hostRef?.deref();
         if (!host) return;
+        // With `control`, the message bubble points at the control
+        const anchor = /** @type {HTMLElement | null} */ (this.#findControl(host)) ?? host;
 
         if (this.#validationMessage) {
             this.#internals.setValidity(
                 { customError: true },
                 this.#validationMessage,
-                host
+                anchor
             );
         } else if (this.#required && (this.#value === null || this.#value === '')) {
             this.#internals.setValidity(
                 { valueMissing: true },
                 'Please fill out this field.',
-                host
+                anchor
             );
         } else {
             this.#internals.setValidity({});

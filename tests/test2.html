@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test - FaceUp form callbacks, default value, control</title>
+    <!-- #include virtual="/imports.html" -->
+    <script type=module>
+        import 'assign-gingerly/assignFeatures.js';
+        import {FaceUp} from 'face-up/FaceUp.js';
+
+        /**
+         * Like an el-maker element: the host has a `value` property, which is
+         * forwarded to face-up (synchronously here; roundabout's merges do it
+         * in el-maker) and shown in a native input in a (closed) shadow root.
+         */
+        class TestField extends HTMLElement {
+            #internals;
+            #value;
+            #input;
+
+            static supportedFeatures = {
+                faceUp: {
+                    fallbackSpawn: FaceUp,
+                    callbackForwarding: [
+                        'connectedCallback',
+                        'formDisabledCallback',
+                        'formResetCallback',
+                        'formStateRestoreCallback'
+                    ],
+                    getSharedContext(instance) {
+                        return { internals: instance.#internals };
+                    }
+                }
+            };
+
+            constructor() {
+                super();
+                this.#internals = this.attachInternals();
+                const root = this.attachShadow({ mode: 'closed' });
+                root.innerHTML = '<input>';
+                this.#input = root.querySelector('input');
+                // The host's own input listener, added before face-up exists
+                this.inputLog = [];
+                this.addEventListener('input', () => this.inputLog.push(this.value));
+            }
+
+            /** For the tests only (the shadow root is closed) */
+            get input() { return this.#input; }
+
+            get value() { return this.#value; }
+            set value(v) {
+                this.#value = v;
+                this.#input.value = v ?? '';
+                this.faceUp.value = v;
+            }
+
+            connectedCallback() {
+                // roundabout's withAttrs parse does this in el-maker
+                if (this.#value === undefined) this.value = this.getAttribute('value');
+            }
+        }
+
+        await customElements.assignFeatures(TestField, {
+            faceUp: { spawn: FaceUp, customData: { control: 'input' } }
+        });
+        customElements.define('test-field', TestField);
+
+        /** No `value` property on the host: face-up's own copy is the value */
+        class BareField extends HTMLElement {
+            #internals;
+            static supportedFeatures = {
+                faceUp: {
+                    fallbackSpawn: FaceUp,
+                    callbackForwarding: ['formResetCallback'],
+                    getSharedContext(instance) {
+                        return { internals: instance.#internals };
+                    }
+                }
+            };
+            constructor() {
+                super();
+                this.#internals = this.attachInternals();
+            }
+        }
+        await customElements.assignFeatures(BareField, { faceUp: { spawn: FaceUp } });
+        customElements.define('bare-field', BareField);
+        window.dispatchEvent(new Event('defined'));
+    </script>
+</head>
+<body>
+    <h1>FaceUp form callbacks, default value, control</h1>
+
+    <form id="f">
+        <fieldset id="fs">
+            <test-field id="withDefault" name="a" value="hello"></test-field>
+            <test-field id="noDefault" name="b"></test-field>
+            <test-field id="req" name="c" required></test-field>
+            <bare-field id="bare" name="d" value="dflt"></bare-field>
+        </fieldset>
+    </form>
+
+    <script type=module>
+        await customElements.whenDefined('test-field');
+        await customElements.whenDefined('bare-field');
+
+        let failures = 0;
+        function check(label, actual, expected) {
+            const ok = Object.is(actual, expected);
+            if (!ok) failures++;
+            console.log(`${ok ? 'PASS' : 'FAIL'} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+        const tick = () => new Promise(r => setTimeout(r));
+        const form = document.getElementById('f');
+        const data = () => new URLSearchParams(new FormData(form)).toString();
+        /** Simulates typing into the inner input */
+        function type(el, text) {
+            el.input.value = text;
+            el.input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        }
+
+        const withDefault = document.getElementById('withDefault');
+        const noDefault = document.getElementById('noDefault');
+        const req = document.getElementById('req');
+        const bare = document.getElementById('bare');
+        const fs = document.getElementById('fs');
+
+        // ─── At load ───
+        check('initial value from the attribute', withDefault.value, 'hello');
+        check('host.defaultValue reads the attribute', withDefault.defaultValue, 'hello');
+        check('no attribute: defaultValue is null', noDefault.defaultValue, null);
+
+        // ─── control: input ───
+        type(withDefault, 'typed');
+        check('host.value is updated before the host\'s own input listener', withDefault.inputLog.at(-1), 'typed');
+        check('typing doesn\'t change the value attribute', withDefault.getAttribute('value'), 'hello');
+        check('form data follows typing', data(), 'a=typed');
+
+        // ─── control: change ───
+        let changes = 0;
+        withDefault.addEventListener('change', () => changes++);
+        withDefault.input.dispatchEvent(new Event('change', { bubbles: true }));
+        check('change reaches the host once', changes, 1);
+
+        // ─── Attribute changed after an edit: left alone, like native ───
+        withDefault.setAttribute('value', 'server');
+        await tick();
+        check('setting the attribute after an edit leaves the value', withDefault.value, 'typed');
+
+        // ─── Reset ───
+        type(noDefault, 'xyz');
+        bare.faceUp.value = 'typed-bare';
+        req.faceUp.required = true; // this test host doesn't forward required
+        form.reset();
+        check('reset: host.value goes back to the attribute', withDefault.value, 'server');
+        check('reset: the inner input shows it', withDefault.input.value, 'server');
+        check('reset: no attribute gives null', noDefault.value, null);
+        check('reset: host without a value property uses face-up\'s copy', bare.faceUp.value, 'dflt');
+        check('reset: form data matches what is shown', data(), 'a=server&d=dflt');
+        check('reset: required and empty is invalid', req.faceUp.validity.valueMissing, true);
+
+        // ─── Attribute changed while unedited: followed, like native ───
+        withDefault.setAttribute('value', 'later');
+        check('setAttribute is applied when the observer runs (not synchronously)', withDefault.value, 'server');
+        await tick();
+        check('unedited value follows a new value attribute', withDefault.value, 'later');
+        withDefault.defaultValue = 'sync';
+        check('host.defaultValue = x writes the attribute', withDefault.getAttribute('value'), 'sync');
+        check('host.defaultValue = x applies at once while unedited', withDefault.value, 'sync');
+        type(withDefault, 'edited');
+        withDefault.defaultValue = 'ignored';
+        check('host.defaultValue = x after an edit leaves the value', withDefault.value, 'edited');
+        withDefault.defaultValue = null;
+        check('host.defaultValue = null removes the attribute', withDefault.hasAttribute('value'), false);
+        await tick();
+
+        // ─── State restore ───
+        noDefault.formStateRestoreCallback('restored', 'restore');
+        check('restore: host.value', noDefault.value, 'restored');
+        check('restore: face-up value', noDefault.faceUp.value, 'restored');
+        noDefault.formStateRestoreCallback('auto', 'autocomplete');
+        check('autocomplete: host.value', noDefault.value, 'auto');
+
+        // ─── formDisabled ───
+        fs.disabled = true;
+        check('disabled fieldset sets host.formDisabled', withDefault.formDisabled, true);
+        check('...and face-up\'s disabled', withDefault.faceUp.disabled, true);
+        fs.disabled = false;
+        check('enabling it clears host.formDisabled', withDefault.formDisabled, false);
+
+        console.log(failures === 0 ? 'All tests passed!' : `${failures} test(s) failed`);
+    </script>
+</body>
+</html>

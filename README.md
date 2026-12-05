@@ -136,11 +136,54 @@ The `state` is stored internally by the browser and passed back to `formStateRes
 
 | Callback | Description |
 |----------|-------------|
-| `formDisabledCallback(disabled)` | Called when disabled state changes |
-| `formResetCallback()` | Called when the form is reset |
-| `formStateRestoreCallback(state, mode)` | Called when browser restores form state |
+| `formDisabledCallback(disabled)` | Sets `disabled` on face-up, and `formDisabled` on the host |
+| `formResetCallback()` | Sets the value back to the default: the `value` attribute, or `null` if there is none |
+| `formStateRestoreCallback(state, mode)` | Sets the value to `state`, for both `restore` and `autocomplete` |
 
 These are forwarded automatically by `assign-gingerly`'s `callbackForwarding` mechanism — the host element does not need to implement them manually.
+
+The callbacks set the value on the **host** (if it has a `value` property) as well as on face-up. The host's property is where the value lives, and its merges carry it back to face-up as for any other change.
+
+## The default value
+
+As on a native `<input>`, the `value` attribute is the **default** value, not the current one:
+
+- It sets the initial value (through roundabout's `withAttrs`).
+- Typing doesn't change it.
+- `form.reset()` sets the value back to it, read at that moment.
+- Changing it later changes the value too, as long as the user hasn't edited the value. Here, "hasn't edited" means the current value still equals the old attribute value.
+
+face-up gives the host a `defaultValue` property, which reads and writes the `value` attribute, unless the host already has one. Unlike `<input>`, it is `null`, not `''`, when there is no attribute, so a reset leaves the element out of the form data.
+
+Setting `host.defaultValue` takes effect at once. A `setAttribute('value', …)` takes effect a moment later, when face-up's attribute observer runs. face-up uses a `MutationObserver` rather than `observedAttributes`, because truth-sourcer reflects every observed attribute.
+
+## Host properties
+
+| Property | Set by | Description |
+|----------|--------|-------------|
+| `defaultValue` | `onAssigned` (prototype) | Reads and writes the `value` attribute |
+| `formDisabled` | `formDisabledCallback` | `true` while the element is disabled, including by an ancestor `<fieldset>`. Use it in merges, e.g. to disable an inner control. |
+
+## A native control in the shadow root: `control`
+
+When the value comes from an `<input>`, `<textarea>` or `<select>` in the host's shadow root, name it with a selector:
+
+```JSON
+"faceUp": {
+    "customData": {
+        "integrateWithRoundabout": true,
+        "control": "input, textarea"
+    }
+}
+```
+
+With `control`, face-up:
+
+- sets `host.value` from the control on `input`, synchronously, so the host's own `input` listeners already see the new value;
+- re-dispatches the control's `change` from the host, since a native `change` isn't composed;
+- anchors validation messages at the control.
+
+It listens on the shadow root, open or closed, so the host must forward `connectedCallback` to face-up if the shadow root is attached after the feature is created. el-maker does this.
 
 ## How it integrates
 
@@ -209,7 +252,7 @@ merges: [...getFaceUpMerges('formControl')]
 
 ### Attribute Patterns (`faceUpWithAttrs`)
 
-Provides `withAttrs` configuration for parsing form-associated attributes from markup. All entries are `sourceOfTruth: true` with appropriate `valIfNull` defaults:
+Provides `withAttrs` configuration for parsing form-associated attributes from markup. All entries except `value` are `sourceOfTruth: true`, and all have appropriate `valIfNull` defaults. `value` isn't a source of truth because the attribute is the default value (see [The default value](#the-default-value)).
 
 | Attribute | Property | Type | Default |
 |-----------|----------|------|---------|
