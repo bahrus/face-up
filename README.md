@@ -131,6 +131,7 @@ The `state` is stored internally by the browser and passed back to `formStateRes
 | `checkValidity()` | `boolean` | Returns true if the control is valid |
 | `reportValidity()` | `boolean` | Shows browser validation UI if invalid |
 | `setValidity(flags, message?, anchor?)` | `void` | Sets custom validity flags |
+| `revalidate()` | `void` | Validates again without a value change, e.g. after a constraint on the `control` changed |
 
 ### Form Lifecycle Callbacks (forwarded via `callbackForwarding`)
 
@@ -181,9 +182,41 @@ With `control`, face-up:
 
 - sets `host.value` from the control on `input`, synchronously, so the host's own `input` listeners already see the new value;
 - re-dispatches the control's `change` from the host, since a native `change` isn't composed;
-- anchors validation messages at the control.
+- anchors validation messages at the control;
+- **mirrors the control's validity** (below).
 
 It listens on the shadow root, open or closed, so the host must forward `connectedCallback` to face-up if the shadow root is attached after the feature is created. el-maker does this.
+
+### Validity mirroring
+
+With `control`, the host's validity is the control's: every `ValidityState` flag is copied, with the browser's own message, anchored at the control. So `type=email`, `pattern`, `minlength`, `min` / `max` / `step` and `badInput` reach the form, and `:invalid`, `:user-invalid`, `checkValidity()` and blocked submission work on the host as on a native input.
+
+| Source | Wins when |
+|---|---|
+| The author's `validationMessage` | Always first (`customError`) |
+| The control's validity | Otherwise, when `control` is set and found |
+| face-up's own `required` check | Only without `control` (or before the control exists). With it, forward `required` to the control, which reports `valueMissing` itself. |
+
+Validation runs when the value changes, and on `input` and `change` from the control. A disabled control is never invalid, as natively.
+
+When a constraint on the control changes without the value changing (`pattern`, `min`, `type`, … set later), call `revalidate()`, for example from the merge that forwards it. assign-gingerly calls a method with `|` only if it's listed in `withMethods`:
+
+```JSON
+"assignOptions": {
+    "withMethods": ["revalidate"]
+},
+"merges": [
+    {
+        "ifKeyIn": ["pattern"],
+        "assign": {
+            "?.shadowRoot?.🔍?.input?.pattern": "?.pattern",
+            "?.faceUp?.revalidate|": "?.pattern"
+        }
+    }
+]
+```
+
+(On the last segment, `|` calls the method with no arguments and ignores the right-hand side.)
 
 ## How it integrates
 

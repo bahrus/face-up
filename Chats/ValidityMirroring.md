@@ -110,3 +110,96 @@ In tree-mui, the email field of the demo, through `reportValidity()`: the bubble
 1. `control` as a selector (as proposed), `validityFrom` as a runtime reference, or both?
 2. An explicit `revalidate()` method for constraint changes, or watch the control's attributes?
 3. Should this land together with FormCallbacksAndDefaultValue.md (they share `control`), or after it?
+
+> 1. `control` as a selector (as proposed)
+
+Let's stick with that for now.
+
+> 2. An explicit `revalidate()` method for constraint changes
+
+Yes
+
+> 3. Should this land together with FormCallbacksAndDefaultValue.md (they share `control`), or after it?
+
+Already done but not published yet.
+
+Please add implementation notes below.
+
+## Claude's Implementation Notes
+
+**Status:** implemented in `el-maker/face-up`, on top of the unpublished FormCallbacksAndDefaultValue.md work, and tested in Chromium. **Nothing is committed.** No other repo was changed.
+
+### What changed
+
+| File | Change |
+|---|---|
+| [FaceUp.js](../FaceUp.js) | Mirroring in `#validateInternal`, a new `revalidate()`, and validation on the control's `change` |
+| [README.md](../README.md) | A "Validity mirroring" section, and `revalidate()` in the methods table |
+| [types/face-up/types.d.ts](../types/face-up/types.d.ts) | The `control` doc mentions mirroring and `revalidate()` (in the `types` submodule) |
+| [tests/test3.html](../tests/test3.html) | New: 27 checks |
+| [tests/test2.html](../tests/test2.html) | One check now sets `required` on the inner input (see below) |
+
+### How it works
+
+`#validateInternal` follows the precedence in the proposal:
+
+1. **The author's `validationMessage`** wins, as before (`customError`). It's anchored at the control if there is one.
+2. **With `control`, if the control is found:**
+   - If the control is invalid and `willValidate`, every set `ValidityState` flag is copied, together with the control's `validationMessage`, and anchored at the control.
+   - Otherwise the host's validity is cleared. A disabled control has `willValidate` false, so it's never reported as invalid.
+3. **Otherwise, face-up's own `required` check.** This also covers `control` being set but not found yet, for example before the shadow root exists.
+
+**When validation runs:**
+
+- On every `value` set, as before.
+- On `input` from the control, through the value update.
+- On `change` from the control. Validation now runs before the check for a composed event, so a composed `change` revalidates too, but it still isn't re-dispatched.
+- When `revalidate()` is called.
+
+**One addition to the proposal:** with `control`, a `value` set also queues one more validation for the next microtask. Several sets in a row share it. The element's merges may forward a value set by script to face-up before they forward it to the control, and the extra pass makes sure face-up reads the control's validity after the control has the new value. test3 checks this order. If roundabout spreads those merges over more than one microtask, the element should call `revalidate()` after forwarding the value. I couldn't measure that here.
+
+### `revalidate()` in a merge
+
+assign-gingerly calls a method through `|` only if the method is listed in `withMethods`. So the element needs that as well as the merge:
+
+```JSON
+"assignOptions": { "withMethods": ["revalidate"] },
+"merges": [{
+    "ifKeyIn": ["pattern"],
+    "assign": {
+        "?.shadowRoot?.🔍?.input?.pattern": "?.pattern",
+        "?.faceUp?.revalidate|": "?.pattern"
+    }
+}]
+```
+
+On the last segment, `|` ignores the right-hand side. I took this from assign-gingerly's README and **didn't run it through roundabout.** In particular, I didn't check that roundabout passes `withMethods` from `assignOptions` through to assign-gingerly.
+
+### A change for existing users of `control`
+
+With `control`, face-up no longer runs its own `required` check. `required` has to be forwarded to the control, which then reports `valueMissing` with the browser's message. test2's "required after reset" check now sets `required` on the inner input for that reason. tree-mui already forwards `required` to its `<input>` / `<textarea>`.
+
+### Tests
+
+I ran the tests in headless Chromium with Playwright, against `npm run serve`. test1 loads with no errors, test2 passes 26/26, and **test3 passes 27/27**. test3 covers:
+
+- With no constraints, the host is valid.
+- **`type=email`:** the host is `:invalid`, `form.checkValidity()` is `false`, the flag is `typeMismatch`, and the message is the input's own. Fixing the value makes the host valid again.
+- **Other constraints:** `pattern`, `max` (`rangeOverflow`), `min` (`rangeUnderflow`), and `required` on the control (`valueMissing`).
+- **`minlength`:** after a script edit there's no `tooShort`, which matches native behavior. Simulated typing doesn't count as a user edit, so a real `tooShort` would need Playwright keyboard input. That isn't tested.
+- **The author's `validationMessage`** wins: `customError`, with its own message and without the control's flag. Clearing it brings back the control's `typeMismatch`.
+- **`revalidate()`:** after `pattern` changes, the host stays valid until `revalidate()` is called, and is invalid after.
+- **`change`** from the control revalidates.
+- **A disabled control** is never reported as invalid.
+- **A value set by script** before the control has it is validated again once the control has it.
+- **Without `control`**, the inner input's validity is ignored. face-up's own `required` check and message apply, as before.
+
+Not tested: `badInput`, which can't be produced by a script, and where the message bubble is anchored, which is visual.
+
+### Not done yet
+
+1. **Commit and publish,** together with FormCallbacksAndDefaultValue.md: the `types` submodule, then face-up, then a bump in el-maker, then a new el-maker on npm.
+2. **tree-mui:**
+   - Mark the active control, since the `<input>` and `<textarea>` are both present. For example, use `control: "[data-active]"` and move the attribute when `multiline` changes.
+   - Add `revalidate` merges for `type`, `pattern`, `min`, `max`, `step`, `minLength` and `maxLength`.
+   - Run the demo's email-field check (`reportValidity()` bubble at the input).

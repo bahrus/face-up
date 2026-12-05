@@ -150,7 +150,8 @@
         // ─── Reset ───
         type(noDefault, 'xyz');
         bare.faceUp.value = 'typed-bare';
-        req.faceUp.required = true; // this test host doesn't forward required
+        // With control, the control reports valueMissing (this test host doesn't forward required)
+        req.input.required = true;
         form.reset();
         check('reset: host.value goes back to the attribute', withDefault.value, 'server');
         check('reset: the inner input shows it', withDefault.input.value, 'server');

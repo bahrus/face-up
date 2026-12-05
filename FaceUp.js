@@ -25,6 +25,23 @@
  *
  * @implements {FaceUpProps}
  */
+/**
+ * The ValidityState keys copied from a `control`.
+ * @type {ReadonlyArray<keyof ValidationFlags>}
+ */
+const VALIDITY_FLAGS = [
+    'valueMissing',
+    'typeMismatch',
+    'patternMismatch',
+    'tooLong',
+    'tooShort',
+    'rangeUnderflow',
+    'rangeOverflow',
+    'stepMismatch',
+    'badInput',
+    'customError',
+];
+
 class FaceUp {
 
     /**
@@ -161,6 +178,7 @@ class FaceUp {
         this.#value = v;
         this.#syncFormValue();
         this.#validateInternal();
+        if (this.#control) this.#revalidateSoon();
     }
 
     get state() { return this.#state; }
@@ -198,6 +216,32 @@ class FaceUp {
     get willValidate() { return this.#internals?.willValidate ?? false; }
 
     // ─── Form Control Methods ────────────────────────────────────────
+
+    /**
+     * Validates again without a value change. With `control`, call it after
+     * changing a constraint on the control (pattern, min, type, …), e.g. from
+     * the merge that forwards it: `'?.faceUp?.revalidate|'`.
+     */
+    revalidate() {
+        this.#validateInternal();
+    }
+
+    /** @type {boolean} */
+    #revalidateQueued = false;
+
+    /**
+     * With `control`: the element's merges may forward a new value to face-up
+     * before they forward it to the control, so validate again once they're
+     * done. Coalesced to one microtask.
+     */
+    #revalidateSoon() {
+        if (this.#revalidateQueued) return;
+        this.#revalidateQueued = true;
+        queueMicrotask(() => {
+            this.#revalidateQueued = false;
+            this.#validateInternal();
+        });
+    }
 
     /** Runs constraint validation and returns true if valid */
     checkValidity() {
@@ -379,8 +423,10 @@ class FaceUp {
             }
         });
         root.addEventListener('change', e => {
-            if (e.composed) return;
             if (!this.#isControl(host, e.target ?? undefined)) return;
+            // The control's validity can change without the value changing
+            this.#validateInternal();
+            if (e.composed) return;
             host.dispatchEvent(new Event('change', { bubbles: true }));
         });
     }
@@ -400,14 +446,21 @@ class FaceUp {
     }
 
     /**
-     * Runs internal validation based on required + custom validation message.
+     * Runs validation. In order of precedence:
+     * 1. The author's validationMessage (customError).
+     * 2. With `control` (and the control found): the control's own validity,
+     *    copied flag by flag, with the browser's message. face-up's own
+     *    `required` check is skipped: the element forwards `required` to the
+     *    control, which reports valueMissing itself.
+     * 3. Otherwise, face-up's `required` check.
      */
     #validateInternal() {
         if (!this.#internals) return;
         const host = this.#hostRef?.deref();
         if (!host) return;
+        const control = /** @type {HTMLInputElement | null} */ (this.#findControl(host));
         // With `control`, the message bubble points at the control
-        const anchor = /** @type {HTMLElement | null} */ (this.#findControl(host)) ?? host;
+        const anchor = control ?? host;
 
         if (this.#validationMessage) {
             this.#internals.setValidity(
@@ -415,6 +468,18 @@ class FaceUp {
                 this.#validationMessage,
                 anchor
             );
+        } else if (control && control.validity) {
+            // A disabled (or otherwise barred) control is never invalid
+            if (control.willValidate && !control.validity.valid) {
+                /** @type {ValidationFlags} */
+                const flags = {};
+                for (const key of VALIDITY_FLAGS) {
+                    if (control.validity[key]) flags[key] = true;
+                }
+                this.#internals.setValidity(flags, control.validationMessage, control);
+            } else {
+                this.#internals.setValidity({});
+            }
         } else if (this.#required && (this.#value === null || this.#value === '')) {
             this.#internals.setValidity(
                 { valueMissing: true },
