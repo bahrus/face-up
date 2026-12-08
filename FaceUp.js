@@ -42,6 +42,9 @@ const VALIDITY_FLAGS = [
     'customError',
 ];
 
+/** face-up's own message for valueMissing (the control's is used when it has one). */
+const REQUIRED_MESSAGE = 'Please fill out this field.';
+
 class FaceUp {
 
     /**
@@ -146,6 +149,13 @@ class FaceUp {
             if (disabled !== undefined) this.#disabled = disabled;
             if (required !== undefined) this.#required = required;
             if (validationMessage !== undefined) this.#validationMessage = validationMessage;
+        }
+        // Seed `required` from the host, in case the merge that forwards it
+        // lands after the first validation. (With truth-sourcer's
+        // booleanAttributes, host.required is already right by now.)
+        if (initVals?.required === undefined) {
+            const hostRequired = /** @type {any} */ (hostElement).required;
+            if (typeof hostRequired === 'boolean') this.#required = hostRequired;
         }
         // Sync initial state to internals
         this.#syncFormValue();
@@ -454,6 +464,11 @@ class FaceUp {
      *    control, which reports valueMissing itself.
      * 3. Otherwise, face-up's `required` check.
      */
+    /** No value, for `required`. */
+    #isEmpty() {
+        return this.#value === null || this.#value === undefined || this.#value === '';
+    }
+
     #validateInternal() {
         if (!this.#internals) return;
         const host = this.#hostRef?.deref();
@@ -470,20 +485,38 @@ class FaceUp {
             );
         } else if (control && control.validity) {
             // A disabled (or otherwise barred) control is never invalid
-            if (control.willValidate && !control.validity.valid) {
-                /** @type {ValidationFlags} */
-                const flags = {};
-                for (const key of VALIDITY_FLAGS) {
-                    if (control.validity[key]) flags[key] = true;
+            if (!control.willValidate) {
+                this.#internals.setValidity({});
+                return;
+            }
+            /** @type {ValidationFlags} */
+            const flags = {};
+            for (const key of VALIDITY_FLAGS) {
+                if (control.validity[key]) flags[key] = true;
+            }
+            let message = control.validationMessage;
+            // The element may not have forwarded `required` to the control yet
+            // (or removed it). While the two disagree, face-up's `required`
+            // decides valueMissing; every other flag is still the control's.
+            if (this.#required !== !!control.required) {
+                if (this.#required && this.#isEmpty()) {
+                    flags.valueMissing = true;
+                    message ||= REQUIRED_MESSAGE;
+                } else if (flags.valueMissing) {
+                    delete flags.valueMissing;
+                    // The control's message was for valueMissing
+                    if (Object.keys(flags).length === 0) message = '';
                 }
-                this.#internals.setValidity(flags, control.validationMessage, control);
+            }
+            if (Object.keys(flags).length > 0) {
+                this.#internals.setValidity(flags, message || REQUIRED_MESSAGE, control);
             } else {
                 this.#internals.setValidity({});
             }
-        } else if (this.#required && (this.#value === null || this.#value === '')) {
+        } else if (this.#required && this.#isEmpty()) {
             this.#internals.setValidity(
                 { valueMissing: true },
-                'Please fill out this field.',
+                REQUIRED_MESSAGE,
                 anchor
             );
         } else {

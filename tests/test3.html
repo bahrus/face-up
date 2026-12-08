@@ -59,6 +59,15 @@
         });
         customElements.define('mirror-field', MirrorField);
 
+        /** A host whose `required` is already right when face-up is created (as with truth-sourcer) */
+        class SeedField extends makeField('input') {
+            get required() { return this.hasAttribute('required'); }
+        }
+        await customElements.assignFeatures(SeedField, {
+            faceUp: { spawn: FaceUp, customData: { control: 'input' } }
+        });
+        customElements.define('seed-field', SeedField);
+
         const PlainField = makeField(undefined);
         await customElements.assignFeatures(PlainField, { faceUp: { spawn: FaceUp } });
         customElements.define('plain-field', PlainField);
@@ -70,6 +79,9 @@
     <form id="f">
         <mirror-field id="m" name="m"></mirror-field>
         <plain-field id="p" name="p"></plain-field>
+    </form>
+    <form id="f2">
+        <seed-field id="s" name="s" required></seed-field>
     </form>
 
     <script type=module>
@@ -91,6 +103,13 @@
 
         const m = document.getElementById('m');
         const p = document.getElementById('p');
+
+        // ─── Seeded from host.required, before any merge forwards it ───
+        await customElements.whenDefined('seed-field');
+        const s = document.getElementById('s');
+        check('seed: face-up\'s required comes from host.required', s.faceUp.required, true);
+        check('seed: invalid right after define, though the control has no required yet', document.getElementById('f2').checkValidity(), false);
+        check('seed: host without a required property stays false', document.getElementById('m').faceUp.required, false);
 
         // ─── No constraints: valid, as before ───
         check('no constraints: valid', m.matches(':valid'), true);
@@ -133,11 +152,43 @@
         check('minlength after a script edit: not tooShort, as natively', m.faceUp.validity.tooShort, false);
         m.input.removeAttribute('minlength');
 
-        // ─── required: the control reports it ───
+        // ─── required: the control reports it once both agree ───
+        m.faceUp.required = true;
         m.input.required = true;
         type(m, '');
-        check('required via the control: valueMissing', m.faceUp.validity.valueMissing, true);
+        check('required on both: valueMissing', m.faceUp.validity.valueMissing, true);
+        check('required on both: the browser\'s message', m.internals.validationMessage, m.input.validationMessage);
+        type(m, 'typed');
+        check('required on both, a value typed: valid', m.faceUp.validity.valid, true);
+
+        // ─── required before the control catches up ───
+        m.input.required = false; // face-up has it, the control doesn't yet
+        type(m, '');
+        check('required on face-up only: valueMissing', m.faceUp.validity.valueMissing, true);
+        check('required on face-up only: face-up\'s message', m.internals.validationMessage, 'Please fill out this field.');
+        m.input.required = true;
+        m.faceUp.revalidate();
+        check('control caught up: still valueMissing', m.faceUp.validity.valueMissing, true);
+        check('control caught up: now the browser\'s message', m.internals.validationMessage, m.input.validationMessage);
+
+        // ─── required removed from face-up, the control not caught up ───
+        m.faceUp.required = false;
+        check('required removed from face-up only: valid', m.faceUp.validity.valid, true);
         m.input.required = false;
+        m.faceUp.revalidate();
+        check('control caught up: still valid', m.faceUp.validity.valid, true);
+
+        // ─── Other flags are still the control's ───
+        m.input.type = 'email';
+        m.faceUp.required = true; // not on the control
+        type(m, 'bad');
+        check('face-up-only required, bad email: typeMismatch kept', m.faceUp.validity.typeMismatch, true);
+        check('...with the control\'s message', m.internals.validationMessage, m.input.validationMessage);
+        check('...and no valueMissing, as it isn\'t empty', m.faceUp.validity.valueMissing, false);
+        type(m, '');
+        check('face-up-only required, empty: valueMissing', m.faceUp.validity.valueMissing, true);
+        m.faceUp.required = false;
+        m.input.type = 'text';
         m.faceUp.revalidate();
 
         // ─── The author's validationMessage wins ───

@@ -195,7 +195,9 @@ With `control`, the host's validity is the control's: every `ValidityState` flag
 |---|---|
 | The author's `validationMessage` | Always first (`customError`) |
 | The control's validity | Otherwise, when `control` is set and found |
-| face-up's own `required` check | Only without `control` (or before the control exists). With it, forward `required` to the control, which reports `valueMissing` itself. |
+| face-up's own `required` check | Without `control` (or before the control exists). With it, forward `required` to the control, which then reports `valueMissing` itself, with the browser's message. **While face-up's `required` and the control's disagree** (the element hasn't forwarded a change yet), face-up's decides `valueMissing`; every other flag is still the control's. |
+
+face-up's `required` starts from `host.required` when the feature is created (if the host has a boolean `required` and no initial value was passed), so it's right before any merge forwards it.
 
 Validation runs when the value changes, and on `input` and `change` from the control. A disabled control is never invalid, as natively.
 
