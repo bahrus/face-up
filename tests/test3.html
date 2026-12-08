@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test - FaceUp validity mirroring</title>
+    <!-- #include virtual="/imports.html" -->
+    <script type=module>
+        import 'assign-gingerly/assignFeatures.js';
+        import {FaceUp} from 'face-up/FaceUp.js';
+
+        /**
+         * @param {string | undefined} control customData.control, or none
+         */
+        function makeField(control) {
+            return class extends HTMLElement {
+                #internals;
+                #value;
+                #input;
+
+                static supportedFeatures = {
+                    faceUp: {
+                        fallbackSpawn: FaceUp,
+                        callbackForwarding: ['connectedCallback', 'formResetCallback'],
+                        getSharedContext(instance) {
+                            return { internals: instance.#internals };
+                        }
+                    }
+                };
+
+                constructor() {
+                    super();
+                    this.#internals = this.attachInternals();
+                    const root = this.attachShadow({ mode: 'open' });
+                    root.innerHTML = '<input>';
+                    this.#input = root.querySelector('input');
+                }
+
+                /** For the tests only */
+                get input() { return this.#input; }
+                get internals() { return this.#internals; }
+
+                get value() { return this.#value; }
+                set value(v) {
+                    this.#value = v;
+                    this.#input.value = v ?? '';
+                    this.faceUp.value = v;
+                }
+
+                connectedCallback() {
+                    if (this.#value === undefined) this.value = this.getAttribute('value');
+                }
+            };
+        }
+
+        const MirrorField = makeField('input');
+        await customElements.assignFeatures(MirrorField, {
+            faceUp: { spawn: FaceUp, customData: { control: 'input' } }
+        });
+        customElements.define('mirror-field', MirrorField);
+
+        /** A host whose `required` is already right when face-up is created (as with truth-sourcer) */
+        class SeedField extends makeField('input') {
+            get required() { return this.hasAttribute('required'); }
+        }
+        await customElements.assignFeatures(SeedField, {
+            faceUp: { spawn: FaceUp, customData: { control: 'input' } }
+        });
+        customElements.define('seed-field', SeedField);
+
+        const PlainField = makeField(undefined);
+        await customElements.assignFeatures(PlainField, { faceUp: { spawn: FaceUp } });
+        customElements.define('plain-field', PlainField);
+    </script>
+</head>
+<body>
+    <h1>FaceUp validity mirroring</h1>
+
+    <form id="f">
+        <mirror-field id="m" name="m"></mirror-field>
+        <plain-field id="p" name="p"></plain-field>
+    </form>
+    <form id="f2">
+        <seed-field id="s" name="s" required></seed-field>
+    </form>
+
+    <script type=module>
+        await customElements.whenDefined('mirror-field');
+        await customElements.whenDefined('plain-field');
+
+        let failures = 0;
+        function check(label, actual, expected) {
+            const ok = Object.is(actual, expected);
+            if (!ok) failures++;
+            console.log(`${ok ? 'PASS' : 'FAIL'} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+        const form = document.getElementById('f');
+        /** Simulates typing into the inner input */
+        function type(el, text) {
+            el.input.value = text;
+            el.input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        }
+
+        const m = document.getElementById('m');
+        const p = document.getElementById('p');
+
+        // ─── Seeded from host.required, before any merge forwards it ───
+        await customElements.whenDefined('seed-field');
+        const s = document.getElementById('s');
+        check('seed: face-up\'s required comes from host.required', s.faceUp.required, true);
+        check('seed: invalid right after define, though the control has no required yet', document.getElementById('f2').checkValidity(), false);
+        check('seed: host without a required property stays false', document.getElementById('m').faceUp.required, false);
+
+        // ─── No constraints: valid, as before ───
+        check('no constraints: valid', m.matches(':valid'), true);
+
+        // ─── type=email ───
+        m.input.type = 'email';
+        type(m, 'not-an-email');
+        check('email: host is :invalid', m.matches(':invalid'), true);
+        check('email: form.checkValidity() is false', form.checkValidity(), false);
+        check('email: typeMismatch', m.faceUp.validity.typeMismatch, true);
+        check('email: the browser\'s own message', m.internals.validationMessage, m.input.validationMessage);
+        check('email: message is not empty', m.internals.validationMessage.length > 0, true);
+        type(m, 'a@b.c');
+        check('email: fixed, valid again', m.matches(':valid'), true);
+        m.input.type = 'text';
+
+        // ─── pattern ───
+        m.input.pattern = '[0-9]+';
+        type(m, 'abc');
+        check('pattern: patternMismatch', m.faceUp.validity.patternMismatch, true);
+        type(m, '123');
+        check('pattern: matching value is valid', m.faceUp.validity.valid, true);
+        m.input.removeAttribute('pattern');
+
+        // ─── min / max ───
+        m.input.type = 'number';
+        m.input.max = '3';
+        type(m, '5');
+        check('max: rangeOverflow', m.faceUp.validity.rangeOverflow, true);
+        m.input.removeAttribute('max');
+        m.input.min = '10';
+        type(m, '5');
+        check('min: rangeUnderflow', m.faceUp.validity.rangeUnderflow, true);
+        m.input.removeAttribute('min');
+        m.input.type = 'text';
+
+        // ─── minlength: natively, only after a user edit ───
+        m.input.minLength = 5;
+        type(m, 'ab'); // a script edit, not the user's
+        check('minlength after a script edit: not tooShort, as natively', m.faceUp.validity.tooShort, false);
+        m.input.removeAttribute('minlength');
+
+        // ─── required: the control reports it once both agree ───
+        m.faceUp.required = true;
+        m.input.required = true;
+        type(m, '');
+        check('required on both: valueMissing', m.faceUp.validity.valueMissing, true);
+        check('required on both: the browser\'s message', m.internals.validationMessage, m.input.validationMessage);
+        type(m, 'typed');
+        check('required on both, a value typed: valid', m.faceUp.validity.valid, true);
+
+        // ─── required before the control catches up ───
+        m.input.required = false; // face-up has it, the control doesn't yet
+        type(m, '');
+        check('required on face-up only: valueMissing', m.faceUp.validity.valueMissing, true);
+        check('required on face-up only: face-up\'s message', m.internals.validationMessage, 'Please fill out this field.');
+        m.input.required = true;
+        m.faceUp.revalidate();
+        check('control caught up: still valueMissing', m.faceUp.validity.valueMissing, true);
+        check('control caught up: now the browser\'s message', m.internals.validationMessage, m.input.validationMessage);
+
+        // ─── required removed from face-up, the control not caught up ───
+        m.faceUp.required = false;
+        check('required removed from face-up only: valid', m.faceUp.validity.valid, true);
+        m.input.required = false;
+        m.faceUp.revalidate();
+        check('control caught up: still valid', m.faceUp.validity.valid, true);
+
+        // ─── Other flags are still the control's ───
+        m.input.type = 'email';
+        m.faceUp.required = true; // not on the control
+        type(m, 'bad');
+        check('face-up-only required, bad email: typeMismatch kept', m.faceUp.validity.typeMismatch, true);
+        check('...with the control\'s message', m.internals.validationMessage, m.input.validationMessage);
+        check('...and no valueMissing, as it isn\'t empty', m.faceUp.validity.valueMissing, false);
+        type(m, '');
+        check('face-up-only required, empty: valueMissing', m.faceUp.validity.valueMissing, true);
+        m.faceUp.required = false;
+        m.input.type = 'text';
+        m.faceUp.revalidate();
+
+        // ─── The author's validationMessage wins ───
+        m.input.type = 'email';
+        type(m, 'bad');
+        m.faceUp.validationMessage = 'Custom!';
+        check('validationMessage: customError', m.faceUp.validity.customError, true);
+        check('validationMessage: control flag not copied', m.faceUp.validity.typeMismatch, false);
+        check('validationMessage: its message', m.internals.validationMessage, 'Custom!');
+        m.faceUp.validationMessage = '';
+        check('cleared: back to the control\'s typeMismatch', m.faceUp.validity.typeMismatch, true);
+        m.input.type = 'text';
+        m.faceUp.revalidate();
+
+        // ─── revalidate() after a constraint change ───
+        type(m, 'abc');
+        check('before the constraint: valid', m.faceUp.validity.valid, true);
+        m.input.pattern = '[0-9]+';
+        check('constraint changed, not yet revalidated: still valid', m.faceUp.validity.valid, true);
+        m.faceUp.revalidate();
+        check('after revalidate(): patternMismatch', m.faceUp.validity.patternMismatch, true);
+
+        // ─── change from the control revalidates too ───
+        m.input.removeAttribute('pattern');
+        m.input.dispatchEvent(new Event('change', { bubbles: true }));
+        check('change event revalidates', m.faceUp.validity.valid, true);
+
+        // ─── A disabled control is never invalid ───
+        m.input.pattern = '[0-9]+';
+        m.faceUp.revalidate();
+        check('enabled control with bad value: invalid', m.faceUp.validity.valid, false);
+        m.input.disabled = true;
+        m.faceUp.revalidate();
+        check('disabled control: valid', m.faceUp.validity.valid, true);
+        m.input.disabled = false;
+        m.input.removeAttribute('pattern');
+
+        // ─── Value set by script: validated after the control has it ───
+        m.input.type = 'email';
+        // Forward to face-up before the control, as a merge might
+        m.faceUp.value = 'still-bad';
+        m.input.value = 'still-bad';
+        await Promise.resolve();
+        check('script value: revalidated once the control has it', m.faceUp.validity.typeMismatch, true);
+        m.input.type = 'text';
+        m.faceUp.revalidate();
+
+        // ─── Without control: as before ───
+        p.input.type = 'email';
+        type(p, 'not-an-email');
+        check('without control: the control\'s validity is ignored', p.faceUp.validity.valid, true);
+        p.faceUp.required = true;
+        p.value = null;
+        check('without control: face-up\'s required check', p.faceUp.validity.valueMissing, true);
+        check('without control: face-up\'s message', p.internals.validationMessage, 'Please fill out this field.');
+
+        console.log(failures === 0 ? 'All tests passed!' : `${failures} test(s) failed`);
+    </script>
+</body>
+</html>
